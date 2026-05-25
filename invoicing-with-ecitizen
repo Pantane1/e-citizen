@@ -1,0 +1,164 @@
+To build a custom invoicing platform that integrates directly with **eCitizen**, you are effectively integrating your system with **PesaFlow**, the official financial orchestration middleware managed by the National Treasury.
+
+Whether you are building an invoicing backend for an public academic institution (like a university portal), a county agency, or a state corporation, you cannot just sign up anonymously online. It requires an onboarding process followed by a rigorous technical setup.
+
+Here is the exact blueprint to create an eCitizen-linked invoicing system from scratch.
+
+---
+
+## 🏛️ Phase 1: Institutional Onboarding & On-Premises Setup
+
+Before touching code, your organization must be officially provisioned by the National Treasury.
+
+1. **Formal Request & Mandate:** Your institution must write an official onboarding request letter to the National Treasury (Directorate of Government Digital Payments).
+2. **Account Provisioning:** Once approved, the eCitizen/PesaFlow technical team sets up your internal virtual collection ledger accounts and issues three crucial developer configuration string values:
+* `api_client_id` (Your application’s unique identifier)
+* `api_client_key` (Your secret encryption token)
+* `service_id` / `bill_prefix` (The 4-character code unique to your items)
+
+
+
+---
+
+## 🏗️ Phase 2: System Database Architecture
+
+Your local database must be designed to track transactions explicitly before handing off the customer to eCitizen. Because payments occur outside your application, strict tracking states are non-negotiable.
+
+### Minimum Required Database Schema (`MySQL / PostgreSQL`)
+
+```sql
+CREATE TABLE invoices (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    customer_name VARCHAR(100) NOT NULL,
+    customer_email VARCHAR(100) NOT NULL,
+    customer_phone VARCHAR(15) NOT NULL,
+    amount DECIMAL(10,2) NOT NULL,
+    currency VARCHAR(3) DEFAULT 'KES',
+    client_reference VARCHAR(50) UNIQUE NOT NULL, -- Your local unique tracking ID
+    ecitizen_invoice_ref VARCHAR(50) NULL,      -- populates once eCitizen responds
+    status ENUM('PENDING', 'PAID', 'FAILED') DEFAULT 'PENDING',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+```
+
+---
+
+## 💻 Phase 3: The 3-Step Core Code Integration
+
+### Step 1: Generate the Local Invoice & Secure Hash
+
+When a user requests a service from your portal, save a `PENDING` invoice in your system. Then, build an encryption utility to sign the payload using your assigned `api_client_key`. This hash verifies that the billing attempt came authentically from your site.
+
+```php
+<?php
+class EcitizenInvoiceManager {
+    private $clientId = "INST_NTSA_01"; // Assigned by eCitizen
+    private $clientKey = "K@7_crypt0_secUrity_token_XYZ"; // Secret Key
+
+    /**
+     * Generates a Base64-Encoded SHA256 HMAC Hash 
+     */
+    public function calculateSecureHash($clientReference) {
+        // Core validation rule: concat ClientID + Unique Internal Invoice Reference
+        $rawDataString = $this->clientId . $clientReference;
+        
+        // Compute cryptographic signature
+        $binaryHash = hash_hmac("sha256", $rawDataString, $this->clientKey);
+        
+        // Convert to base64 for reliable transmission over form post
+        return base64_encode($binaryHash);
+    }
+}
+
+```
+
+### Step 2: The Checkout Frontend Embed (Form/Iframe)
+
+Pass the generated keys and user metadata into a direct POST form. This redirects your user to the unified eCitizen interface (`Paybill 222222`), where they can choose M-PESA, Visa/Mastercard, or Bank deposit options.
+
+```html
+<form id="ecitizenBillingForm" action="https://payments.ecitizen.go.ke/PaymentAPI/iframev2.1.php" method="POST">
+    <input type="hidden" name="api_client_id" value="INST_NTSA_01" />
+    <input type="hidden" name="secure_hash" value="<?php echo $hashEngine->calculateSecureHash('INV-2026-009A'); ?>" />
+    
+    <input type="hidden" name="ref_no" value="INV-2026-009A" />
+    <input type="hidden" name="amount" value="2500.00" />
+    <input type="hidden" name="currency" value="KES" />
+    
+    <input type="hidden" name="customer_name" value="Jane Kamau" />
+    <input type="hidden" name="customer_email" value="janekamau@domain.co.ke" />
+    <input type="hidden" name="customer_phone" value="254700123456" />
+    
+    <input type="hidden" name="callback_url" value="https://yourportal.go.ke/payments/success-view" />
+    
+    <button type="submit" style="background:#0066cc; color:white; padding:12px 25px; border:none; font-weight:bold;">
+        Proceed to Government Payment Gateway (eCitizen)
+    </button>
+</form>
+
+```
+
+### Step 3: Setting Up the Instant Payment Notification (IPN) Listener
+
+When the user chooses an option (e.g., enters their M-PESA PIN via Paybill 222222 or types in their credit card), the user's browser redirects back to your `callback_url`.
+
+**Crucial Warning:** You must *never* update your invoice status to "Paid" on the user's screen based entirely on this frontend redirect. A user could alter the browser path to bypass payment. Instead, rely on the backend webhook or run a manual server-to-server validation query.
+
+Here is how you handle the server validation check:
+
+```php
+<?php
+class EcitizenBillVerifier {
+    private $clientId = "INST_NTSA_01";
+    private $clientKey = "K@7_crypt0_secUrity_token_XYZ";
+    
+    public function doubleCheckPaymentWithTreasury($clientReference) {
+        $timestamp = time();
+        
+        // Build signature validation rule specific to Verification API context
+        $signatureString = $this->clientId . $clientReference . $timestamp;
+        $hashSignature = base64_encode(hash_hmac("sha256", $signatureString, $this->clientKey));
+        
+        $verificationPayload = [
+            'api_client_id' => $this->clientId,
+            'ref_no'        => $clientReference,
+            'timestamp'     => $timestamp,
+            'signature'     => $hashSignature
+        ];
+        
+        // Production API endpoint for verification checks
+        $url = "https://api.pesaflow.com/api/v1/transactions/verify";
+        
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($verificationPayload));
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
+        
+        $rawResponse = curl_exec($ch);
+        curl_close($ch);
+        
+        $response = json_decode($rawResponse, true);
+        
+        // Code '00' is the strict successful treasury clearance protocol indicator
+        if (isset($response['statusCode']) && $response['statusCode'] === "00") {
+            // Update your database state here
+            // UPDATE invoices SET status = 'PAID' WHERE client_reference = $clientReference;
+            return true;
+        }
+        return false;
+    }
+}
+
+```
+
+---
+
+## 📈 Phase 4: Production Compliance & Going Live
+
+To deploy your invoice system to a live server, you must pass the National Treasury security audit:
+
+* **Strict IP Whitelisting:** The PesaFlow core servers will completely reject your inbound token transactions unless you provide them with a static public IP address for your server.
+* **TLS 1.2/1.3 Enforcement:** Your institution portal must run strictly on an **HTTPS** connection with valid SSL/TLS encryption.
+* **Reconciliation Loop:** Build an internal automated cron job to check your database nightly for any invoices left in a `PENDING` state. Have it query the eCitizen validation endpoint automatically to ensure no transactions were missed due to network timeouts.

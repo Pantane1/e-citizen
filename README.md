@@ -386,3 +386,18 @@ Before moving your code from a sandbox environment to live production URLs, comp
 2. **Implement Idempotency Checks:** Use the `executeDatabaseUpdate` logic shown above to check your database for existing receipt tokens before processing a payment. This prevents duplicate updates if a platform sends the same webhook more than once.
 3. **Set Up Token Caching:** Do not request a new KCB bearer token for every checkout. Store the token in a fast cache (like Redis) and use it for its full 1-hour lifespan, refreshing it only when it expires.
 4. **Configure HTTPS and Security Profiles:** Production environments will reject plain HTTP connections. Ensure your application backend uses a valid SSL/TLS certificate to secure data transfer.
+
+
+## 👤 Author
+
+**Wamuhu Martin** (Pantane1)
+
+- Support: [pay-me](https://pantane.is-a.dev/support)
+
+<p align="center">
+  <a href="#"><img src="https://github.com/Pantane1/nf/blob/main/public/ph.png" alt="ph-logo">
+</p>
+
+<p align="center">
+  <a href="#"><img src="http://readme-typing-svg.herokuapp.com?color=ACAF50&center=true&vCenter=true&multiline=false&lines=Built+Different" alt="pantane">
+</p>
